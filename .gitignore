@@ -1,0 +1,14 @@
+# Ambiente Python
+.venv/
+__pycache__/
+*.pyc
+
+# Dados brutos (INMET e SINAN, ~240 MB) - ficam fora do repositório
+*.csv
+
+# Gerados pelos scripts (recriados a cada execução)
+resultados/
+dados_ibge/
+
+# Configuração local do Claude Code
+.claude/
