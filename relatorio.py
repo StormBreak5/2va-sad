@@ -1,14 +1,16 @@
 """
-Relatórios em HTML e em PDF a partir da mesma descrição de conteúdo.
+Relatórios em HTML, PDF e Word (.docx) a partir da mesma descrição de conteúdo.
 
 Cada análise monta um `Relatorio` (título, subtítulo, cartões de destaque e uma
-lista de blocos) e chama `salvar_html` e `salvar_pdf`. Os dois formatos têm
-sempre o mesmo conteúdo, na mesma ordem e com o mesmo visual de cartões:
+lista de blocos) e chama `salvar_html`, `salvar_pdf` e `salvar_docx`. Os três
+formatos têm sempre o mesmo conteúdo, na mesma ordem e com o mesmo visual de
+cartões:
 
 - no HTML os gráficos aparecem como imagens e o mapa interativo num iframe;
-- no PDF (A4 retrato) os gráficos são os mesmos PNGs estáticos, o mapa
-  interativo vira um aviso com o caminho do arquivo, e blocos lado a lado
-  (`Colunas`) ficam um embaixo do outro.
+- no PDF e no Word (A4 retrato) os gráficos são os mesmos PNGs estáticos, o
+  mapa interativo vira um aviso com o caminho do arquivo, e blocos lado a lado
+  (`Colunas`) ficam um embaixo do outro. No Word os cartões são tabelas de uma
+  célula, e o documento continua editável.
 
 Convenção de texto: campos chamados `titulo`, `valor`, `legenda` e as células de
 `Tabela` são texto puro (são escapados aqui). Os demais (`detalhe`, `rodape`,
@@ -88,7 +90,8 @@ class Relatorio:
     subtitulo: str
     destaques: list[Destaque]
     blocos: list
-    pdf: Path | None = None            # se informado, o HTML ganha um link para o PDF
+    pdf: Path | None = None            # se informados, o HTML ganha links para o PDF e o Word
+    docx: Path | None = None
 
 
 # Paleta (a mesma do HTML e dos gráficos)
@@ -184,9 +187,12 @@ def _html_bloco(b, base: Path) -> str:
 
 def salvar_html(rel: Relatorio, destino: Path) -> None:
     base = Path(destino).parent
-    link_pdf = ""
+    links = []
     if rel.pdf is not None:
-        link_pdf = f' <a href="{_relativo(rel.pdf, base)}">Versão em PDF</a>.'
+        links.append(f'<a href="{_relativo(rel.pdf, base)}">Versão em PDF</a>')
+    if rel.docx is not None:
+        links.append(f'<a href="{_relativo(rel.docx, base)}">Versão em Word</a>')
+    link_pdf = f" {' · '.join(links)}." if links else ""
     pagina = f"""<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -423,6 +429,377 @@ def salvar_pdf(rel: Relatorio, destino: Path) -> None:
                    leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     doc.addPageTemplates([PageTemplate(id="pagina", frames=[quadro], onPage=fundo)])
     doc.build(historia, canvasmaker=CanvasNumerado)
+
+
+# ----------------------------------------------------------------------------
+# Word (.docx)
+# ----------------------------------------------------------------------------
+class _Marcacao:
+    """Converte a marcação permitida (<b>, <i>, <br/>, entidades) em pedaços (texto, negrito, itálico)."""
+
+    def __init__(self, texto: str):
+        from html.parser import HTMLParser
+
+        pedacos: list[tuple[str, bool, bool]] = []
+        estado = {"b": 0, "i": 0}
+
+        class Leitor(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag in ("b", "strong"):
+                    estado["b"] += 1
+                elif tag in ("i", "em"):
+                    estado["i"] += 1
+                elif tag == "br":
+                    pedacos.append(("\n", False, False))
+
+            def handle_endtag(self, tag):
+                if tag in ("b", "strong"):
+                    estado["b"] = max(estado["b"] - 1, 0)
+                elif tag in ("i", "em"):
+                    estado["i"] = max(estado["i"] - 1, 0)
+
+            def handle_data(self, data):
+                pedacos.append((data, estado["b"] > 0, estado["i"] > 0))
+
+        leitor = Leitor(convert_charrefs=True)
+        leitor.feed(texto)
+        leitor.close()
+        self.pedacos = pedacos
+
+
+def salvar_docx(rel: Relatorio, destino: Path) -> None:
+    """A4 retrato, mesmo conteúdo e ordem do HTML/PDF. Cartões = tabelas de uma célula com fundo e contorno
+    claros; destaques numa grade com espaço entre as células; listas com o estilo de lista do Word;
+    rodapé com 'página X de Y'."""
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Emu, Pt, RGBColor
+    from PIL import Image as PILImage
+
+    fonte = "Segoe UI"
+    rgb = lambda h: RGBColor.from_string(h.lstrip("#").upper())
+
+    doc = Document()
+    secao = doc.sections[0]
+    secao.page_width, secao.page_height = Cm(21), Cm(29.7)
+    secao.left_margin = secao.right_margin = Cm(1.8)
+    secao.top_margin, secao.bottom_margin = Cm(1.6), Cm(1.8)
+    secao.footer_distance = Cm(0.8)
+    largura = secao.page_width - secao.left_margin - secao.right_margin
+    altura_util = secao.page_height - secao.top_margin - secao.bottom_margin
+    margem_cartao = Cm(0.38)
+    interna = largura - 2 * margem_cartao
+
+    # ---- estilos ----
+    def definir_fonte(rpr_dono, nome):
+        """Fonte fixa (remove as referências ao tema, que senão ganham da fonte escolhida)."""
+        rpr = rpr_dono.get_or_add_rPr()
+        rfonts = rpr.find(qn("w:rFonts"))
+        if rfonts is None:
+            rfonts = OxmlElement("w:rFonts")
+            rpr.insert(0, rfonts)
+        for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+            rfonts.attrib.pop(qn(attr), None)
+        for attr in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+            rfonts.set(qn(attr), nome)
+
+    def sem_cor_de_tema(rpr_dono):
+        cor = rpr_dono.get_or_add_rPr().find(qn("w:color"))
+        if cor is not None:
+            for attr in ("w:themeColor", "w:themeShade", "w:themeTint"):
+                cor.attrib.pop(qn(attr), None)
+
+    normal = doc.styles["Normal"]
+    definir_fonte(normal.element, fonte)
+    normal.font.size = Pt(10)
+    normal.font.color.rgb = rgb(COR_TINTA)
+    normal.paragraph_format.space_before = Pt(0)
+    normal.paragraph_format.space_after = Pt(3)
+    normal.paragraph_format.line_spacing = 1.15
+    for nome, tamanho, antes, depois in (("Heading 1", 20, 0, 2), ("Heading 2", 13, 0, 3)):
+        st = doc.styles[nome]
+        definir_fonte(st.element, fonte)
+        st.font.size, st.font.bold, st.font.italic = Pt(tamanho), True, False
+        st.font.color.rgb = rgb(COR_TINTA)
+        sem_cor_de_tema(st.element)
+        pf = st.paragraph_format
+        pf.space_before, pf.space_after, pf.keep_with_next = Pt(antes), Pt(depois), True
+    lista_estilo = doc.styles["List Bullet"]
+    definir_fonte(lista_estilo.element, fonte)
+    lista_estilo.font.size = Pt(10)
+    lista_estilo.paragraph_format.space_after = Pt(2)
+
+    # ---- utilidades de XML ----
+    # O Word recusa o arquivo se os filhos de tblPr/tcPr estiverem fora da ordem do esquema OOXML.
+    ordem = {
+        "w:tblPr": ["w:tblStyle", "w:tblpPr", "w:tblOverlap", "w:bidiVisual", "w:tblStyleRowBandSize",
+                    "w:tblStyleColBandSize", "w:tblW", "w:jc", "w:tblCellSpacing", "w:tblInd", "w:tblBorders",
+                    "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription"],
+        "w:tcPr": ["w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd",
+                   "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark"],
+    }
+
+    def elemento(tag, **attrs):
+        el = OxmlElement(tag)
+        for k, v in attrs.items():
+            el.set(qn(f"w:{k}"), str(v))
+        return el
+
+    def inserir(pai, filho, sequencia):
+        """Insere `filho` em `pai` respeitando a ordem do esquema (substitui um existente de mesmo nome)."""
+        tag = filho.tag
+        for antigo in pai.findall(tag):
+            pai.remove(antigo)
+        tags = [qn(t) for t in sequencia]
+        pos = tags.index(tag)
+        for i, atual in enumerate(pai):
+            if atual.tag in tags and tags.index(atual.tag) > pos:
+                pai.insert(i, filho)
+                return
+        pai.append(filho)
+
+    def bordas(lados: dict, tag):
+        """lados: {'top': (cor, espessura em oitavos de pt) ou None para sem borda}."""
+        caixa = OxmlElement(tag)
+        for lado in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            if lado in lados:
+                v = lados[lado]
+                caixa.append(elemento(f"w:{lado}", val="nil") if v is None else
+                             elemento(f"w:{lado}", val="single", sz=v[1], space=0, color=v[0].lstrip("#").upper()))
+        return caixa
+
+    def margens(tag, topo, lados):
+        mar = OxmlElement(tag)
+        for lado, v in (("top", topo), ("left", lados), ("bottom", topo), ("right", lados)):
+            mar.append(elemento(f"w:{lado}", w=int(v), type="dxa"))
+        return mar
+
+    def tbl_pr(tabela, filho):
+        inserir(tabela._tbl.tblPr, filho, ordem["w:tblPr"])
+
+    def largura_tabela(tabela, emu):
+        tbl_pr(tabela, elemento("w:tblW", w=int(Emu(emu).twips), type="dxa"))
+
+    def nao_quebrar(linha):
+        linha._tr.get_or_add_trPr().append(elemento("w:cantSplit"))
+
+    def estilizar_cartao(celula):
+        tc_pr = celula._tc.get_or_add_tcPr()
+        seq = ordem["w:tcPr"]
+        inserir(tc_pr, bordas({l: (COR_BORDA, 6) for l in ("top", "left", "bottom", "right")}, "w:tcBorders"), seq)
+        inserir(tc_pr, elemento("w:shd", val="clear", color="auto", fill=COR_CARTAO.lstrip("#").upper()), seq)
+        inserir(tc_pr, margens("w:tcMar", Emu(margem_cartao).twips * 0.75, Emu(margem_cartao).twips), seq)
+
+    sem_bordas = {l: None for l in ("top", "left", "bottom", "right", "insideH", "insideV")}
+
+    def texto(par, marcacao: str, tamanho=None, cor=None, negrito=False, plano=False):
+        """Acrescenta texto ao parágrafo. plano=True: texto puro, sem interpretar marcação."""
+        pedacos = [(marcacao, False, False)] if plano else _Marcacao(marcacao).pedacos
+        for conteudo, b, i in pedacos:
+            if conteudo == "\n":
+                par.add_run().add_break()
+                continue
+            r = par.add_run(conteudo)
+            r.bold = True if (b or negrito) else None
+            r.italic = True if i else None
+            if tamanho:
+                r.font.size = Pt(tamanho)
+            if cor:
+                r.font.color.rgb = rgb(cor)
+        return par
+
+    class Celula:
+        """Escreve parágrafos numa célula reaproveitando o parágrafo vazio que toda célula já traz."""
+
+        def __init__(self, celula):
+            self.celula, self.usada = celula, False
+
+        def par(self, estilo=None, depois=3):
+            if not self.usada:
+                p, self.usada = self.celula.paragraphs[0], True
+                if estilo:
+                    p.style = doc.styles[estilo]
+            else:
+                p = self.celula.add_paragraph(style=estilo)
+            p.paragraph_format.space_after = Pt(depois)
+            return p
+
+    def cartao():
+        t = doc.add_table(rows=1, cols=1)
+        t.alignment = WD_TABLE_ALIGNMENT.CENTER
+        t.autofit = False
+        largura_tabela(t, largura)
+        tbl_pr(t, bordas(sem_bordas, "w:tblBorders"))
+        celula = t.cell(0, 0)
+        celula.width = largura
+        estilizar_cartao(celula)
+        nao_quebrar(t.rows[0])
+        return Celula(celula)
+
+    def espaco(pontos=7):
+        """Parágrafo entre cartões (sem ele o Word funde tabelas consecutivas)."""
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(0)
+        p.paragraph_format.line_spacing = Pt(pontos)
+        r = p.add_run()
+        r.font.size = Pt(2)
+
+    def titulo_cartao(cel: Celula, titulo: str):
+        texto(cel.par("Heading 2"), titulo, plano=True)
+
+    def tabela_docx(cel: Celula, t: Tabela):
+        n = len(t.cabecalho)
+        puro = lambda x: re.sub(r"<[^>]+>", "", str(x))
+        tamanhos = []
+        for j in range(n):
+            maior = max([len(puro(t.cabecalho[j])) * 0.75] + [len(puro(l[j])) for l in t.linhas])
+            tamanhos.append(min(max(maior, 6), 30))
+        larguras = [int(interna * x / sum(tamanhos)) for x in tamanhos]
+        tb = cel.celula.add_table(rows=1 + len(t.linhas), cols=n)
+        tb.autofit = False
+        largura_tabela(tb, sum(larguras))
+        tbl_pr(tb, bordas({"top": None, "left": None, "right": None, "insideV": None,
+                           "bottom": (COR_GRADE, 4), "insideH": (COR_GRADE, 4)}, "w:tblBorders"))
+        tbl_pr(tb, margens("w:tblCellMar", 45, 70))
+        tb.rows[0]._tr.get_or_add_trPr().append(elemento("w:tblHeader"))   # repete o cabeçalho se quebrar página
+        for i, valores in enumerate([t.cabecalho] + t.linhas):
+            for j, v in enumerate(valores):
+                c = tb.cell(i, j)
+                c.width = larguras[j]
+                p = c.paragraphs[0]
+                p.paragraph_format.space_after = Pt(0)
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT if t.a_esquerda(j) else WD_ALIGN_PARAGRAPH.RIGHT
+                texto(p, str(v), tamanho=8.5, cor=COR_TINTA2 if i == 0 else COR_TINTA, negrito=(i == 0), plano=True)
+        # o Word exige um parágrafo depois da tabela dentro da célula: deixa-o mínimo
+        final = cel.celula.paragraphs[-1]
+        final.paragraph_format.space_after = Pt(0)
+        final.paragraph_format.line_spacing = Pt(2)
+
+    def imagem(cel: Celula, arquivo: Path, altura_max):
+        w, h = PILImage.open(arquivo).size
+        escala = min(interna / w, altura_max / h)
+        p = cel.par(depois=0)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.add_run().add_picture(str(arquivo), width=Emu(int(w * escala)), height=Emu(int(h * escala)))
+
+    def bloco(b):
+        if isinstance(b, Colunas):
+            for sub in b.blocos:
+                bloco(sub)
+            return
+        cel = cartao()
+        if isinstance(b, Caixa):
+            titulo_cartao(cel, b.titulo)
+            for p in b.paragrafos:
+                texto(cel.par(), p, cor=COR_TINTA2)
+            for item in b.itens:
+                texto(cel.par("List Bullet", depois=2), item)
+            if b.nota:
+                p = texto(cel.par(depois=0), b.nota, tamanho=8.5, cor=COR_SUAVE)
+                p.paragraph_format.left_indent = Cm(0.63)
+        elif isinstance(b, Tabela):
+            titulo_cartao(cel, b.titulo)
+            if b.descricao:
+                texto(cel.par(), b.descricao, cor=COR_TINTA2)
+            tabela_docx(cel, b)
+        elif isinstance(b, Figura):
+            titulo_cartao(cel, b.titulo)
+            p = texto(cel.par(depois=4), b.legenda, cor=COR_TINTA2, plano=True)
+            p.paragraph_format.keep_with_next = True
+            # mesma lógica do PDF: dois gráficos por página, exceto os marcados como grandes
+            imagem(cel, b.arquivo, altura_util - Cm(3.2) if b.grande else (altura_util - Cm(0.6)) / 2 - Cm(3.4))
+        elif isinstance(b, Mapa):
+            titulo_cartao(cel, b.titulo)
+            texto(cel.par(depois=0), b.descricao_pdf, cor=COR_TINTA2)
+        else:
+            raise TypeError(f"bloco desconhecido: {type(b).__name__}")
+        espaco()
+
+    def grade_destaques(destaques: list[Destaque]):
+        ncol = len(destaques) if len(destaques) <= 3 else 2
+        nlin = -(-len(destaques) // ncol)
+        vao = 120                                                   # espaço entre cartões, em twips
+        t = doc.add_table(rows=nlin, cols=ncol)
+        t.autofit = False
+        t.alignment = WD_TABLE_ALIGNMENT.CENTER
+        largura_tabela(t, largura)
+        tbl_pr(t, elemento("w:tblCellSpacing", w=vao // 2, type="dxa"))
+        tbl_pr(t, bordas(sem_bordas, "w:tblBorders"))
+        w_col = int(largura / ncol)
+        for k, d in enumerate(destaques):
+            celula = t.cell(k // ncol, k % ncol)
+            celula.width = w_col
+            estilizar_cartao(celula)
+            cel = Celula(celula)
+            texto(cel.par(depois=1), d.titulo, tamanho=9, cor=COR_TINTA2, negrito=True, plano=True)
+            texto(cel.par(depois=1), d.valor, tamanho=19, negrito=True, plano=True)
+            if d.detalhe:
+                texto(cel.par(depois=2), d.detalhe, tamanho=8.5, cor=COR_TINTA2)
+            if d.valor2:
+                p = texto(cel.par(depois=1), d.valor2, tamanho=14, negrito=True, plano=True)
+                p.paragraph_format.space_before = Pt(5)
+            if d.detalhe2:
+                texto(cel.par(depois=2), d.detalhe2, tamanho=8.5, cor=COR_TINTA2)
+            if d.rodape:
+                p = texto(cel.par(depois=0), d.rodape, tamanho=8.5, cor=COR_TINTA2)
+                p.paragraph_format.space_before = Pt(5)
+        for k in range(len(destaques), nlin * ncol):               # células sobrando ficam invisíveis
+            t.cell(k // ncol, k % ncol).width = w_col
+        for linha in t.rows:
+            nao_quebrar(linha)
+        espaco(10)
+
+    def campo(par, codigo, tamanho, cor):
+        """Campo do Word (PAGE, NUMPAGES), atualizado ao abrir/imprimir."""
+        for parte in ("begin", codigo, "separate", "1", "end"):
+            r = par.add_run()
+            r.font.size, r.font.color.rgb = Pt(tamanho), rgb(cor)
+            if parte in ("begin", "separate", "end"):
+                r._r.append(elemento("w:fldChar", fldCharType=parte))
+            elif parte == codigo:
+                instr = OxmlElement("w:instrText")
+                instr.set(qn("xml:space"), "preserve")
+                instr.text = f" {codigo} "
+                r._r.append(instr)
+            else:
+                r.text = parte
+
+    # ---- conteúdo ----
+    primeiro = doc.paragraphs[0] if doc.paragraphs else doc.add_paragraph()
+    primeiro.style = doc.styles["Heading 1"]
+    texto(primeiro, rel.titulo, plano=True)
+    sub = texto(doc.add_paragraph(), rel.subtitulo, tamanho=9.5, cor=COR_TINTA2)
+    sub.paragraph_format.space_after = Pt(10)
+    grade_destaques(rel.destaques)
+    for b in rel.blocos:
+        bloco(b)
+    # o último parágrafo de espaço vira o fim do documento: deixa-o sem altura para não abrir página em branco
+    ultimo = doc.paragraphs[-1]
+    ultimo.paragraph_format.line_spacing = Pt(1)
+
+    rodape = secao.footer.paragraphs[0]
+    texto(rodape, f"{rel.titulo}  ·  gerado em {date.today():%d/%m/%Y}", tamanho=7.5, cor=COR_SUAVE, plano=True)
+    # tab posicional: alinha "página X de Y" à margem direita sem depender das paradas de tab do estilo
+    rodape.add_run()._r.append(elemento("w:ptab", relativeTo="margin", alignment="right", leader="none"))
+    texto(rodape, "página ", tamanho=7.5, cor=COR_SUAVE, plano=True)
+    campo(rodape, "PAGE", 7.5, COR_SUAVE)
+    texto(rodape, " de ", tamanho=7.5, cor=COR_SUAVE, plano=True)
+    campo(rodape, "NUMPAGES", 7.5, COR_SUAVE)
+
+    props = doc.core_properties
+    props.title = rel.titulo
+    props.subject = re.sub(r"<[^>]+>", "", rel.subtitulo)
+    props.author = ""
+    props.last_modified_by = ""
+    props.comments = ""
+    props.created = props.modified = __import__("datetime").datetime.now()
+
+    destino = Path(destino)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(str(destino))
 
 
 def _registrar_fontes() -> str:

@@ -660,6 +660,7 @@ def main() -> None:
     ap.add_argument("--criterio", choices=["provaveis", "confirmados"], default="provaveis")
     ap.add_argument("--abrir", action="store_true", help="abre o relatório no navegador ao final")
     ap.add_argument("--pasta-pdf", default=None, help="pasta do relatório em PDF (padrão: <dados>/relatorios_pdf)")
+    ap.add_argument("--pasta-docx", default=None, help="pasta do relatório em Word (padrão: <dados>/relatorios_docx)")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -667,6 +668,7 @@ def main() -> None:
     pasta = Path(args.dados).resolve()
     saida = Path(args.saida).resolve() if args.saida else pasta / "resultados" / "preditiva"
     pasta_pdf = Path(args.pasta_pdf).resolve() if args.pasta_pdf else pasta / "relatorios_pdf"
+    pasta_docx = Path(args.pasta_docx).resolve() if args.pasta_docx else pasta / "relatorios_docx"
     pasta_graf, pasta_tab = saida / "graficos", saida / "tabelas"
     for p in (pasta_graf, pasta_tab):
         p.mkdir(parents=True, exist_ok=True)
@@ -821,7 +823,8 @@ def main() -> None:
     }
     relatorio = saida / "relatorio_preditivo.html"
     conteudo = montar_relatorio(ctx, pasta_graf, saida / "mapa_previsao.html", pasta)
-    pdf = desc.salvar_relatorios(conteudo, relatorio, pasta_pdf / "relatorio_preditivo.pdf")
+    gerados = desc.salvar_relatorios(conteudo, relatorio, pasta_pdf / "relatorio_preditivo.pdf",
+                                     pasta_docx / "relatorio_preditivo.docx")
 
     print("\nResumo")
     print(mh.sort_values("erro_rel_estado_pct")[["modelo", "conjunto", "erro_rel_estado_pct", "vies_estado_pct",
@@ -830,8 +833,8 @@ def main() -> None:
           f"(80%: {fmt_num(ctx['prev4_inf'], 0)} a {fmt_num(ctx['prev4_sup'], 0)})")
     print(f"   Tempo total: {time.time() - t0:.0f}s")
     print(f"\nRelatório: {relatorio}")
-    if pdf is not None:
-        print(f"PDF:       {pdf}")
+    for nome, caminho in gerados.items():
+        print(f"{nome + ':':10s} {caminho}")
     if args.abrir:
         webbrowser.open(relatorio.as_uri())
 

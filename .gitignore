@@ -10,6 +10,7 @@ __pycache__/
 resultados/
 dados_ibge/
 relatorios_pdf/
+relatorios_docx/
 
 # Configuração local do Claude Code
 .claude/

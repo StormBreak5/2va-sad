@@ -891,19 +891,25 @@ def caminho_exibicao(arquivo: Path, pasta_projeto: Path) -> str:
         return str(Path(arquivo).resolve())
 
 
-def salvar_relatorios(conteudo: rel.Relatorio, html_destino: Path, pdf_destino: Path) -> Path | None:
-    """Grava o HTML e o PDF. Devolve o caminho do PDF, ou None se não deu para gerá-lo."""
-    conteudo.pdf = pdf_destino
-    try:
-        rel.salvar_pdf(conteudo, pdf_destino)
-    except ImportError:
-        print("   [aviso] reportlab não instalado: PDF não gerado (pip install reportlab)")
-        conteudo.pdf = None
-    except PermissionError:
-        print(f"   [aviso] não deu para gravar {pdf_destino.name}: feche o PDF se ele estiver aberto e rode de novo")
-        conteudo.pdf = pdf_destino if pdf_destino.exists() else None
+def salvar_relatorios(conteudo: rel.Relatorio, html_destino: Path, pdf_destino: Path,
+                      docx_destino: Path) -> dict[str, Path]:
+    """Grava o PDF, o Word e o HTML (que ganha links para os outros dois).
+    Devolve {'PDF': caminho, 'Word': caminho} com o que foi gerado."""
+    gerados = {}
+    for nome, destino, gravar, pacote in (("PDF", pdf_destino, rel.salvar_pdf, "reportlab"),
+                                          ("Word", docx_destino, rel.salvar_docx, "python-docx")):
+        try:
+            gravar(conteudo, destino)
+            gerados[nome] = destino
+        except ImportError:
+            print(f"   [aviso] {pacote} não instalado: {nome} não gerado (pip install {pacote})")
+        except PermissionError:
+            print(f"   [aviso] não deu para gravar {destino.name}: feche o arquivo se ele estiver aberto e rode de novo")
+            if destino.exists():
+                gerados[nome] = destino
+    conteudo.pdf, conteudo.docx = gerados.get("PDF"), gerados.get("Word")
     rel.salvar_html(conteudo, html_destino)
-    return conteudo.pdf
+    return gerados
 
 
 def montar_relatorio(resumo: pd.DataFrame, lag_s: int, rho_s: float, lag_m: int, rho_m: float, criterio: str,
@@ -967,6 +973,7 @@ def main() -> None:
     ap.add_argument("--mostrar", action="store_true", help="abre as janelas dos gráficos ao final")
     ap.add_argument("--abrir", action="store_true", help="abre o relatório HTML no navegador ao final")
     ap.add_argument("--pasta-pdf", default=None, help="pasta do relatório em PDF (padrão: <dados>/relatorios_pdf)")
+    ap.add_argument("--pasta-docx", default=None, help="pasta do relatório em Word (padrão: <dados>/relatorios_docx)")
     args = ap.parse_args()
 
     if not args.mostrar:
@@ -975,6 +982,7 @@ def main() -> None:
     pasta = Path(args.dados).resolve()
     saida = Path(args.saida).resolve() if args.saida else pasta / "resultados"
     pasta_pdf = Path(args.pasta_pdf).resolve() if args.pasta_pdf else pasta / "relatorios_pdf"
+    pasta_docx = Path(args.pasta_docx).resolve() if args.pasta_docx else pasta / "relatorios_docx"
     pasta_graf, pasta_tab = saida / "graficos", saida / "tabelas"
     for p in (pasta_graf, pasta_tab):
         p.mkdir(parents=True, exist_ok=True)
@@ -1077,7 +1085,8 @@ def main() -> None:
     conteudo = montar_relatorio(resumo, lag_s, rho_s, lag_m, rho_m, args.criterio,
                                 saida / "mapa_interativo.html" if tem_mapa else None, info_reg,
                                 pasta_graf, pasta_tab, pasta)
-    pdf = salvar_relatorios(conteudo, relatorio, pasta_pdf / "relatorio_descritivo.pdf")
+    gerados = salvar_relatorios(conteudo, relatorio, pasta_pdf / "relatorio_descritivo.pdf",
+                                pasta_docx / "relatorio_descritivo.docx")
 
     print("\nResumo")
     for ano, r in resumo.iterrows():
@@ -1086,8 +1095,8 @@ def main() -> None:
     print(f"   Defasagem de maior correlação: {lag_s} semanas (ρ = {fmt_num(rho_s, 2)}) | "
           f"{lag_m} mês(es) (ρ = {fmt_num(rho_m, 2)})")
     print(f"\nRelatório: {relatorio}")
-    if pdf is not None:
-        print(f"PDF:       {pdf}")
+    for nome, caminho in gerados.items():
+        print(f"{nome + ':':10s} {caminho}")
     if args.abrir:
         webbrowser.open(relatorio.as_uri())
     if args.mostrar:

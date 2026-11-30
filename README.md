@@ -3,26 +3,33 @@
 Dois scripts em Python sobre os dados horários das estações automáticas do
 **INMET** e as notificações de dengue do **SINAN**:
 
-| Script | Análise | Relatório interativo (HTML) | Relatório em PDF |
-|---|---|---|---|
-| `analise_chuva_dengue.py` | **descritiva**: gráficos, mapas de calor e mapa interativo comparando chuva e casos | `resultados/relatorio.html` | `relatorios_pdf/relatorio_descritivo.pdf` |
-| `analise_preditiva.py` | **preditiva**: modelo que prevê os casos das próximas semanas por município e mede quanto a chuva ajuda | `resultados/preditiva/relatorio_preditivo.html` | `relatorios_pdf/relatorio_preditivo.pdf` |
+| Script | Análise | Relatórios gerados |
+|---|---|---|
+| `analise_chuva_dengue.py` | **descritiva**: gráficos, mapas de calor e mapa interativo comparando chuva e casos | `resultados/relatorio.html` · `relatorios_pdf/relatorio_descritivo.pdf` · `relatorios_docx/relatorio_descritivo.docx` |
+| `analise_preditiva.py` | **preditiva**: modelo que prevê os casos das próximas semanas por município e mede quanto a chuva ajuda | `resultados/preditiva/relatorio_preditivo.html` · `relatorios_pdf/relatorio_preditivo.pdf` · `relatorios_docx/relatorio_preditivo.docx` |
 
 A análise preditiva reaproveita as funções de leitura da descritiva e está
 documentada na seção [Análise preditiva](#análise-preditiva) mais abaixo.
 
-### Relatórios em HTML e PDF
+### Relatórios em HTML, PDF e Word
 
-Cada script gera o relatório nos dois formatos a partir do mesmo conteúdo
-(`relatorio.py`), então os dois têm sempre os mesmos números, textos e gráficos,
+Cada script gera o relatório nos três formatos a partir do mesmo conteúdo
+(`relatorio.py`), então eles têm sempre os mesmos números, textos e gráficos,
 na mesma ordem e com o mesmo visual de cartões:
 
-- **HTML** (`resultados/`): para navegar; inclui o mapa interativo embutido e um
-  link para o PDF.
+- **HTML** (`resultados/`): para navegar; inclui o mapa interativo embutido e
+  links para o PDF e o Word.
 - **PDF** (`relatorios_pdf/`, A4): para imprimir ou enviar; usa os mesmos
   gráficos estáticos (PNG), indica onde está o mapa interativo e numera as
-  páginas. A pasta fica fora do git (`.gitignore`). Se o PDF estiver aberto num
-  leitor que bloqueia o arquivo, o script avisa e mantém a versão anterior.
+  páginas.
+- **Word** (`relatorios_docx/`, A4): mesmo conteúdo e visual do PDF, mas
+  editável — dá para acrescentar texto, trocar títulos ou copiar tabelas para
+  outro documento. Os cartões são tabelas de uma célula, as listas usam o estilo
+  de lista do Word e o rodapé tem "página X de Y" (campos atualizados pelo Word).
+
+As pastas `relatorios_pdf/` e `relatorios_docx/` ficam fora do git
+(`.gitignore`). Se um PDF ou DOCX estiver aberto num programa que bloqueia o
+arquivo, o script avisa e mantém a versão anterior.
 
 ## Análise descritiva — como rodar
 
@@ -33,8 +40,8 @@ python -m venv .venv
 ```
 
 Leva uns 10 segundos. Tudo vai para a pasta `resultados/`; o ponto de entrada é
-`resultados/relatorio.html`, e a versão em PDF fica em
-`relatorios_pdf/relatorio_descritivo.pdf`.
+`resultados/relatorio.html`; as versões em PDF e Word ficam em
+`relatorios_pdf/relatorio_descritivo.pdf` e `relatorios_docx/relatorio_descritivo.docx`.
 
 | Opção | O que faz |
 |---|---|
@@ -45,6 +52,7 @@ Leva uns 10 segundos. Tudo vai para a pasta `resultados/`; o ponto de entrada é
 | `--mostrar` | abre os gráficos em janelas do matplotlib |
 | `--abrir` | abre o relatório no navegador ao final |
 | `--pasta-pdf PASTA` | onde gravar o PDF (padrão: `relatorios_pdf/`) |
+| `--pasta-docx PASTA` | onde gravar o Word (padrão: `relatorios_docx/`) |
 
 ### Arquivos de entrada (na mesma pasta do script)
 
@@ -147,8 +155,9 @@ ajuda? quantos casos e onde nas próximas semanas?
 
 Leva uns 2 minutos (a maior parte é a validação). Precisa ter rodado a
 descritiva uma vez com internet, para existir a pasta `dados_ibge/`. Aceita
-`--criterio`, `--dados`, `--saida`, `--abrir` e `--pasta-pdf`, como a descritiva.
-O PDF vai para `relatorios_pdf/relatorio_preditivo.pdf`.
+`--criterio`, `--dados`, `--saida`, `--abrir`, `--pasta-pdf` e `--pasta-docx`, como
+a descritiva. O PDF vai para `relatorios_pdf/relatorio_preditivo.pdf` e o Word para
+`relatorios_docx/relatorio_preditivo.docx`.
 
 ## Como funciona
 
