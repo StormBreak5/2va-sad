@@ -88,6 +88,9 @@ COR = {
     "chuva": "#2a78d6", "dengue": "#eb6834", "neutro": "#c3c2b7",
 }
 COR_ANO = {2023: "#008300", 2024: "#6250d6", 2025: "#e87ba4"}
+# Estações nos mapas de chuva: a forma (cheio × vazado) diferencia, não só a cor
+MARCA_ESTACAO_USADA = {"s": 20, "color": COR["ink"], "edgecolors": COR["surface"], "linewidths": 1.0}
+MARCA_ESTACAO_EXCLUIDA = {"s": 22, "color": COR["surface"], "edgecolors": COR["ink2"], "linewidths": 1.2}
 MARCADOR_ANO = {2023: "o", 2024: "s", 2025: "^"}
 
 CMAP_CHUVA = LinearSegmentedColormap.from_list(
@@ -743,9 +746,11 @@ def fig_mapas_anuais(geo: Geo, grade: dict, superficies: dict, anual_est, est, i
                              norm=norm_chuva, shading="nearest", rasterized=True)
         mesh.set_clip_path(patch)
         validas = anual_est.loc[ano].dropna().index
-        ax.scatter(est.loc[validas, "lon"], est.loc[validas, "lat"], s=16, color=COR["ink"],
-                   edgecolors=COR["surface"], linewidths=1, zorder=5)
-        ax.set_title(f"Chuva acumulada em {ano}", loc="center")
+        excluidas = est.index.difference(validas)
+        # cheio = entrou na interpolação; vazado = estação existe, mas sem dados suficientes no ano
+        ax.scatter(est.loc[validas, "lon"], est.loc[validas, "lat"], **MARCA_ESTACAO_USADA, zorder=6)
+        ax.scatter(est.loc[excluidas, "lon"], est.loc[excluidas, "lat"], **MARCA_ESTACAO_EXCLUIDA, zorder=5)
+        ax.set_title(f"Chuva acumulada em {ano} · {len(validas)} de {len(est)} estações", loc="center")
 
         ax = axes[1, j]
         valores = np.array([incid_ano.at[c, ano] if c in incid_ano.index else np.nan for c in cods])
@@ -760,7 +765,14 @@ def fig_mapas_anuais(geo: Geo, grade: dict, superficies: dict, anual_est, est, i
     cb2 = fig.colorbar(pc, ax=axes[1, :], shrink=0.8, pad=0.02, extend="max", spacing="uniform")
     cb2.set_label("casos por 100 mil hab. no ano")
     cb2.outline.set_visible(False)
-    fig.text(0.0, -0.01, "Pontos pretos = estações com dados suficientes no ano (usadas na interpolação IDW). "
+    marca = lambda m: {"marker": "o", "linestyle": "", "markersize": 7, "markerfacecolor": m["color"],
+                       "markeredgecolor": m["edgecolors"], "markeredgewidth": m["linewidths"]}
+    fig.legend(handles=[Line2D([], [], **marca(MARCA_ESTACAO_USADA),
+                               label="estação usada na interpolação (dados suficientes no ano)"),
+                        Line2D([], [], **marca(MARCA_ESTACAO_EXCLUIDA),
+                               label="estação sem dados suficientes no ano (fora da interpolação)")],
+               loc="outside upper center", ncols=2, fontsize=9, handletextpad=0.4, columnspacing=2.2)
+    fig.text(0.0, -0.01, "Uma estação fica fora do ano quando os meses sem medição somam mais de 10% da chuva do ano. "
              "Incidência: até 100 baixa, 100–300 média, acima de 300 alta.", fontsize=8.5, color=COR["muted"])
     salvar(fig, pasta, "09_mapas_chuva_dengue_por_ano.png", "Mapas de calor: chuva × dengue por ano",
            "Linha de cima: chuva interpolada a partir das estações. Linha de baixo: incidência de "
