@@ -59,6 +59,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 import analise_chuva_dengue as desc
+import relatorio as rel
 from analise_chuva_dengue import COR, fmt_compacto, fmt_num, rotulo_mes
 
 # ----------------------------------------------------------------------------
@@ -589,92 +590,62 @@ def mapa_interativo(geo, tab_mun: pd.DataFrame, rotulo_prev: str, destino: Path)
 # ----------------------------------------------------------------------------
 # 6. Relatório
 # ----------------------------------------------------------------------------
-def gerar_relatorio(destino: Path, ctx: dict) -> None:
-    def tile(titulo, valor, detalhe):
-        return f'<div class="tile"><h3>{titulo}</h3><p class="big">{valor}</p><p>{detalhe}</p></div>'
-
-    tiles = "".join([
-        tile("Modelo escolhido", html.escape(ctx["modelo"]), f"variáveis: {html.escape(ctx['conjunto'])}"),
-        tile(f"Erro com {H_PRINCIPAL} semanas de antecedência", f"{fmt_num(ctx['erro_h'], 0)}%",
-             f"do total semanal de casos no estado (persistência: {fmt_num(ctx['erro_persist'], 0)}%)"),
-        tile("Efeito da chuva na previsão", ctx["efeito_chuva_txt"], ctx["efeito_chuva_det"]),
-        tile(f"Próximas {H_PRINCIPAL} semanas", f"{fmt_num(ctx['prev4'], 0)} casos",
-             f"intervalo de 80%: {fmt_num(ctx['prev4_inf'], 0)} a {fmt_num(ctx['prev4_sup'], 0)}"),
-    ])
-    linhas_prev = "".join(
-        f"<tr><td>{d:%d/%m/%Y}</td><td>{fmt_num(r['previsto'], 0)}</td>"
-        f"<td>{fmt_num(r['inf80'], 0)} – {fmt_num(r['sup80'], 0)}</td></tr>"
-        for d, r in ctx["prev_estado"].iterrows())
-    linhas_mun = "".join(
-        f"<tr><td>{html.escape(r['nome'])}</td><td>{fmt_num(r['populacao'])}</td><td>{fmt_num(r['casos_ult4'])}</td>"
-        f"<td>{fmt_num(r['casos_prev4'], 0)}</td><td>{fmt_num(r['inc_prev4'], 1)}</td></tr>"
-        for _, r in ctx["top_mun"].iterrows())
-    met = ctx["metricas_h"]
-    linhas_met = "".join(
-        f"<tr><td>{html.escape(r['modelo'])}</td><td>{html.escape(r['conjunto'])}</td>"
-        f"<td>{fmt_num(r['erro_rel_estado_pct'], 1)}%</td><td>{fmt_num(r['vies_estado_pct'], 1)}%</td>"
-        f"<td>{fmt_num(r['mae_municipio'], 2)}</td><td>{fmt_num(r['acerto_top10_pct'], 0)}%</td></tr>"
-        for _, r in met.iterrows())
-    figs = "".join(
-        f'<figure><h2>{html.escape(t)}</h2><p>{html.escape(leg)}</p>'
-        f'<a href="graficos/{a}"><img src="graficos/{a}" alt="{html.escape(t)}"></a></figure>'
-        for a, t, leg in FIGURAS)
-    pagina = f"""<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Previsão de dengue — Goiás</title>
-<style>
- :root {{ color-scheme: light; --s:#fcfcfb; --p:#f9f9f7; --i:#0b0b0b; --i2:#52514e; --m:#898781; --b:rgba(11,11,11,.10); --g:#e1e0d9; }}
- body {{ margin:0; background:var(--p); color:var(--i); font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }}
- main {{ max-width:1180px; margin:0 auto; padding:32px 20px 64px; }}
- h1 {{ font-size:26px; margin:0 0 4px; }} h2 {{ font-size:18px; margin:0 0 6px; }} h3 {{ margin:0; font-size:14px; color:var(--i2); font-weight:600; }}
- .sub {{ color:var(--i2); margin:0 0 24px; }}
- .tiles {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; margin-bottom:24px; }}
- .tile, figure, .box {{ background:var(--s); border-radius:12px; box-shadow:0 0 0 1px var(--b); padding:18px 20px; margin:0 0 20px; }}
- .tile p {{ margin:0; color:var(--i2); font-size:13px; }} .tile .big {{ font-size:26px; font-weight:650; color:var(--i); margin:6px 0 4px; }}
- figure p, .box p {{ color:var(--i2); margin:0 0 12px; }} img {{ width:100%; height:auto; display:block; }}
- iframe {{ width:100%; height:620px; border:0; border-radius:8px; }}
- .duas {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:20px; }}
- table {{ border-collapse:collapse; width:100%; font-size:14px; }}
- th, td {{ text-align:right; padding:6px 8px; border-bottom:1px solid var(--g); font-variant-numeric:tabular-nums; }}
- th:first-child, td:first-child {{ text-align:left; }} th {{ color:var(--i2); font-weight:600; }}
- ul {{ margin:6px 0 0; padding-left:20px; }} li {{ margin:4px 0; }} .nota {{ color:var(--m); font-size:13px; }}
- a {{ color:#256abf; }}
-</style></head><body><main>
-<h1>Previsão de casos de dengue — Goiás</h1>
-<p class="sub">Modelo treinado com casos do SINAN (residentes, {html.escape(ctx['criterio'])}) e clima das estações do INMET, {desc.ANOS[0]}–{desc.ANOS[-1]}.
-Última semana com dados: {ctx['ultima']:%d/%m/%Y}.</p>
-<div class="tiles">{tiles}</div>
-<div class="box"><h2>Conclusões</h2><ul>{ctx['conclusoes']}</ul></div>
-<div class="duas">
- <div class="box"><h2>Previsão semanal para Goiás</h2>
-  <table><tr><th>Semana (início)</th><th>Casos previstos</th><th>Intervalo de 80%</th></tr>{linhas_prev}</table></div>
- <div class="box"><h2>Municípios com maior incidência prevista</h2>
-  <p>Próximas {H_PRINCIPAL} semanas, municípios com {fmt_num(POP_MIN_RANKING)} habitantes ou mais.</p>
-  <table><tr><th>Município</th><th>População</th><th>Casos últ. 4 sem.</th><th>Previsão 4 sem.</th><th>Por 100 mil</th></tr>{linhas_mun}</table></div>
-</div>
-<figure><h2>Mapa da previsão</h2><p>Passe o mouse num município para ver casos recentes, previsão e variação.
-<a href="mapa_previsao.html">Abrir em tela cheia</a>.</p><iframe src="mapa_previsao.html" title="Mapa da previsão"></iframe></figure>
-{figs}
-<div class="box"><h2>Desempenho no teste ({H_PRINCIPAL} semanas de antecedência)</h2>
-<p>Walk-forward 2024–2025. Erro e viés no total do estado; erro por município em casos/semana; acerto no top {TOP_N}: dos {TOP_N} municípios
-(≥ {fmt_num(POP_MIN_RANKING)} hab.) com maior incidência prevista, quantos estavam de fato entre os {TOP_N} maiores.</p>
-<table><tr><th>Modelo</th><th>Variáveis</th><th>Erro estado</th><th>Viés</th><th>Erro município</th><th>Acerto top {TOP_N}</th></tr>{linhas_met}</table></div>
-<div class="box"><h2>Como o modelo funciona</h2><ul>
- <li>Uma linha por município, semana epidemiológica e antecedência (1 a {H_MAX} semanas). Um único modelo atende todas as antecedências;
-     a de {H_PRINCIPAL} semanas é a usada para escolher o modelo.</li>
- <li>O modelo prevê quanto os casos do município vão crescer ou cair em relação ao seu nível recente (média das últimas 4 semanas),
-     e não o número em si. Assim o que ele aprende num ano fraco continua valendo num ano de epidemia.</li>
- <li>Variáveis: incidência recente do município e do estado, chuva / temperatura / umidade em janelas de 0–3, 4–7 e 8–11 semanas atrás
-     (interpoladas das estações do INMET para cada município), época do ano, população e localização.</li>
- <li>Validação walk-forward: a cada {SEMANAS_BLOCO} semanas o modelo é re-treinado só com o passado e prevê as {SEMANAS_BLOCO} semanas seguintes.
-     Nenhuma informação do futuro entra no treino.</li>
- <li>O intervalo de 80% da previsão vem dos erros que o próprio modelo cometeu no walk-forward, para cada antecedência.</li>
- <li class="nota">Limitações: só 3 anos de dados (o modelo nunca viu uma epidemia como a de 2024 antes de ela acontecer); em uso real as últimas
-     semanas ainda estão incompletas por atraso de notificação; sorotipo circulante e imunidade da população não estão no modelo.</li>
-</ul></div>
-</main></body></html>"""
-    destino.write_text(pagina, encoding="utf-8")
+def montar_relatorio(ctx: dict, pasta_graf: Path, mapa_html: Path, pasta_projeto: Path) -> rel.Relatorio:
+    """Conteúdo do relatório preditivo; o mesmo objeto vira HTML e PDF (ver relatorio.py)."""
+    destaques = [
+        rel.Destaque("Modelo escolhido", ctx["modelo"], f"variáveis: {html.escape(ctx['conjunto'])}"),
+        rel.Destaque(f"Erro com {H_PRINCIPAL} semanas de antecedência", f"{fmt_num(ctx['erro_h'], 0)}%",
+                     f"do total semanal de casos no estado (persistência: {fmt_num(ctx['erro_persist'], 0)}%)"),
+        rel.Destaque("Efeito da chuva na previsão", ctx["efeito_chuva_txt"], ctx["efeito_chuva_det"]),
+        rel.Destaque(f"Próximas {H_PRINCIPAL} semanas", f"{fmt_num(ctx['prev4'], 0)} casos",
+                     f"intervalo de 80%: {fmt_num(ctx['prev4_inf'], 0)} a {fmt_num(ctx['prev4_sup'], 0)}"),
+    ]
+    tab_prev = rel.Tabela(
+        "Previsão semanal para Goiás", ["Semana (início)", "Casos previstos", "Intervalo de 80%"],
+        [[f"{d:%d/%m/%Y}", fmt_num(r["previsto"], 0), f"{fmt_num(r['inf80'], 0)} – {fmt_num(r['sup80'], 0)}"]
+         for d, r in ctx["prev_estado"].iterrows()])
+    tab_mun = rel.Tabela(
+        "Municípios com maior incidência prevista",
+        ["Município", "População", "Casos últ. 4 sem.", "Previsão 4 sem.", "Por 100 mil"],
+        [[r["nome"], fmt_num(r["populacao"]), fmt_num(r["casos_ult4"]), fmt_num(r["casos_prev4"], 0),
+          fmt_num(r["inc_prev4"], 1)] for _, r in ctx["top_mun"].iterrows()],
+        descricao=f"Próximas {H_PRINCIPAL} semanas, municípios com {fmt_num(POP_MIN_RANKING)} habitantes ou mais.")
+    tab_met = rel.Tabela(
+        f"Desempenho no teste ({H_PRINCIPAL} semanas de antecedência)",
+        ["Modelo", "Variáveis", "Erro estado", "Viés", "Erro município", f"Acerto top {TOP_N}"],
+        [[r["modelo"], r["conjunto"], f"{fmt_num(r['erro_rel_estado_pct'], 1)}%", f"{fmt_num(r['vies_estado_pct'], 1)}%",
+          fmt_num(r["mae_municipio"], 2), f"{fmt_num(r['acerto_top10_pct'], 0)}%"] for _, r in ctx["metricas_h"].iterrows()],
+        descricao=f"Walk-forward 2024–2025. Erro e viés no total do estado; erro por município em casos/semana; "
+                  f"acerto no top {TOP_N}: dos {TOP_N} municípios (≥ {fmt_num(POP_MIN_RANKING)} hab.) com maior "
+                  f"incidência prevista, quantos estavam de fato entre os {TOP_N} maiores.",
+        texto=2)
+    funcionamento = rel.Caixa("Como o modelo funciona", itens=[
+        f"Uma linha por município, semana epidemiológica e antecedência (1 a {H_MAX} semanas). Um único modelo atende "
+        f"todas as antecedências; a de {H_PRINCIPAL} semanas é a usada para escolher o modelo.",
+        "O modelo prevê quanto os casos do município vão crescer ou cair em relação ao seu nível recente (média das "
+        "últimas 4 semanas), e não o número em si. Assim o que ele aprende num ano fraco continua valendo num ano de epidemia.",
+        "Variáveis: incidência recente do município e do estado, chuva / temperatura / umidade em janelas de 0–3, 4–7 e "
+        "8–11 semanas atrás (interpoladas das estações do INMET para cada município), época do ano, população e localização.",
+        f"Validação walk-forward: a cada {SEMANAS_BLOCO} semanas o modelo é re-treinado só com o passado e prevê as "
+        f"{SEMANAS_BLOCO} semanas seguintes. Nenhuma informação do futuro entra no treino.",
+        "O intervalo de 80% da previsão vem dos erros que o próprio modelo cometeu no walk-forward, para cada antecedência.",
+    ], nota="Limitações: só 3 anos de dados (o modelo nunca viu uma epidemia como a de 2024 antes de ela acontecer); em uso "
+            "real as últimas semanas ainda estão incompletas por atraso de notificação; sorotipo circulante e imunidade "
+            "da população não estão no modelo.")
+    mapa = rel.Mapa(
+        mapa_html, "Mapa da previsão",
+        descricao="Passe o mouse num município para ver casos recentes, previsão e variação.",
+        descricao_pdf=f"O mapa interativo, com casos recentes, previsão e variação de cada município ao passar o mouse, "
+                      f"está em <b>{desc.caminho_exibicao(mapa_html, pasta_projeto)}</b> (abra no navegador). A versão "
+                      "estática está no gráfico \"Onde os casos são esperados\".")
+    blocos = [rel.Caixa("Conclusões", itens=ctx["conclusoes"]), rel.Colunas([tab_prev, tab_mun]), mapa]
+    blocos += [rel.Figura(pasta_graf / a, t, leg, grande=a.startswith(("p03_", "p06_"))) for a, t, leg in FIGURAS]
+    blocos += [tab_met, funcionamento]
+    return rel.Relatorio(
+        titulo="Previsão de casos de dengue — Goiás",
+        subtitulo=f"Modelo treinado com casos do SINAN (residentes, {html.escape(ctx['criterio'])}) e clima das estações "
+                  f"do INMET, {desc.ANOS[0]}–{desc.ANOS[-1]}. Última semana com dados: {ctx['ultima']:%d/%m/%Y}.",
+        destaques=destaques, blocos=blocos)
 
 
 # ----------------------------------------------------------------------------
@@ -688,12 +659,14 @@ def main() -> None:
     ap.add_argument("--saida", default=None, help="pasta de saída (padrão: <dados>/resultados/preditiva)")
     ap.add_argument("--criterio", choices=["provaveis", "confirmados"], default="provaveis")
     ap.add_argument("--abrir", action="store_true", help="abre o relatório no navegador ao final")
+    ap.add_argument("--pasta-pdf", default=None, help="pasta do relatório em PDF (padrão: <dados>/relatorios_pdf)")
     args = ap.parse_args()
 
     t0 = time.time()
     desc.configurar_estilo()
     pasta = Path(args.dados).resolve()
     saida = Path(args.saida).resolve() if args.saida else pasta / "resultados" / "preditiva"
+    pasta_pdf = Path(args.pasta_pdf).resolve() if args.pasta_pdf else pasta / "relatorios_pdf"
     pasta_graf, pasta_tab = saida / "graficos", saida / "tabelas"
     for p in (pasta_graf, pasta_tab):
         p.mkdir(parents=True, exist_ok=True)
@@ -844,10 +817,11 @@ def main() -> None:
         "prev_estado": prev_estado, "ultima": ultima, "criterio": desc.NOME_CRITERIO[args.criterio],
         "top_mun": tab_mun[tab_mun["populacao"] >= POP_MIN_RANKING].nlargest(15, "inc_prev4"),
         "metricas_h": mh.sort_values("erro_rel_estado_pct"),
-        "conclusoes": "".join(f"<li>{c}</li>" for c in conclusoes),
+        "conclusoes": conclusoes,
     }
     relatorio = saida / "relatorio_preditivo.html"
-    gerar_relatorio(relatorio, ctx)
+    conteudo = montar_relatorio(ctx, pasta_graf, saida / "mapa_previsao.html", pasta)
+    pdf = desc.salvar_relatorios(conteudo, relatorio, pasta_pdf / "relatorio_preditivo.pdf")
 
     print("\nResumo")
     print(mh.sort_values("erro_rel_estado_pct")[["modelo", "conjunto", "erro_rel_estado_pct", "vies_estado_pct",
@@ -856,6 +830,8 @@ def main() -> None:
           f"(80%: {fmt_num(ctx['prev4_inf'], 0)} a {fmt_num(ctx['prev4_sup'], 0)})")
     print(f"   Tempo total: {time.time() - t0:.0f}s")
     print(f"\nRelatório: {relatorio}")
+    if pdf is not None:
+        print(f"PDF:       {pdf}")
     if args.abrir:
         webbrowser.open(relatorio.as_uri())
 

@@ -21,12 +21,14 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import sys
 import urllib.request
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 
+import relatorio as rel
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -878,67 +880,75 @@ def mapa_interativo(geo: Geo, grade: dict, superficies: dict, anual_est, est, ca
 
 
 # ----------------------------------------------------------------------------
-# 6. Relatório HTML
+# 6. Relatório (HTML e PDF a partir do mesmo conteúdo — ver relatorio.py)
 # ----------------------------------------------------------------------------
-def gerar_relatorio(destino: Path, resumo: pd.DataFrame, lag_s: int, rho_s: float, lag_m: int,
-                    rho_m: float, criterio: str, tem_mapa: bool, info_regional) -> None:
-    tiles = []
+def caminho_exibicao(arquivo: Path, pasta_projeto: Path) -> str:
+    """Caminho relativo à pasta do projeto, com barras normais, para citar em textos
+    (absoluto se estiver em outro disco)."""
+    try:
+        return os.path.relpath(Path(arquivo).resolve(), Path(pasta_projeto).resolve()).replace("\\", "/")
+    except ValueError:
+        return str(Path(arquivo).resolve())
+
+
+def salvar_relatorios(conteudo: rel.Relatorio, html_destino: Path, pdf_destino: Path) -> Path | None:
+    """Grava o HTML e o PDF. Devolve o caminho do PDF, ou None se não deu para gerá-lo."""
+    conteudo.pdf = pdf_destino
+    try:
+        rel.salvar_pdf(conteudo, pdf_destino)
+    except ImportError:
+        print("   [aviso] reportlab não instalado: PDF não gerado (pip install reportlab)")
+        conteudo.pdf = None
+    except PermissionError:
+        print(f"   [aviso] não deu para gravar {pdf_destino.name}: feche o PDF se ele estiver aberto e rode de novo")
+        conteudo.pdf = pdf_destino if pdf_destino.exists() else None
+    rel.salvar_html(conteudo, html_destino)
+    return conteudo.pdf
+
+
+def montar_relatorio(resumo: pd.DataFrame, lag_s: int, rho_s: float, lag_m: int, rho_m: float, criterio: str,
+                     mapa_html: Path | None, info_regional, pasta_graf: Path, pasta_tab: Path,
+                     pasta_projeto: Path) -> rel.Relatorio:
+    destaques = []
     for ano, r in resumo.iterrows():
-        inc = f"<span>{fmt_num(r['incidencia_100k'], 0)} por 100 mil hab.</span>" if pd.notna(
-            r.get("incidencia_100k")) else ""
-        tiles.append(f"""
-        <div class="tile"><h3>{ano}</h3>
-          <p class="big">{fmt_num(r['casos'])}</p><p>casos de dengue {inc}</p>
-          <p class="mid">{fmt_num(r['chuva_mm'])} mm</p><p>chuva no ano (média das estações)</p>
-          <p class="small">pico de chuva: <b>{r['pico_chuva']}</b> · pico de casos: <b>{r['pico_casos']}</b>
-          · óbitos: <b>{fmt_num(r['obitos'])}</b></p></div>""")
-    figs = "".join(
-        f'<figure><h2>{html.escape(t)}</h2><p>{html.escape(leg)}</p>'
-        f'<a href="graficos/{a}"><img src="graficos/{a}" alt="{html.escape(t)}"></a></figure>'
-        for a, t, leg in FIGURAS)
-    mapa = ('<figure><h2>Mapa interativo (chuva à esquerda, dengue à direita — sincronizados)</h2>'
-            '<p>Use o controle de camadas para trocar o ano. Passe o mouse num município para ver casos, '
-            'incidência e a chuva da estação mais próxima. <a href="mapa_interativo.html">Abrir em tela cheia</a>.</p>'
-            '<iframe src="mapa_interativo.html" title="Mapa interativo"></iframe></figure>') if tem_mapa else ""
-    regional = ""
+        inc = (f"<br/>{fmt_num(r['incidencia_100k'], 0)} por 100 mil hab."
+               if pd.notna(r.get("incidencia_100k")) else "")
+        destaques.append(rel.Destaque(
+            titulo=str(ano), valor=fmt_num(r["casos"]), detalhe=f"casos de dengue{inc}",
+            valor2=f"{fmt_num(r['chuva_mm'])} mm", detalhe2="chuva no ano (média das estações)",
+            rodape=(f"pico de chuva: <b>{r['pico_chuva']}</b> · pico de casos: <b>{r['pico_casos']}</b> · "
+                    f"óbitos: <b>{fmt_num(r['obitos'])}</b>")))
+
+    itens = [
+        f"Na escala semanal, a correlação entre chuva e casos é máxima com <b>{lag_s} semanas</b> de defasagem "
+        f"(Spearman ρ = {fmt_num(rho_s, 2)}).",
+        f"Na escala mensal, a melhor defasagem é de <b>{lag_m} {'mês' if lag_m == 1 else 'meses'}</b> "
+        f"(ρ = {fmt_num(rho_m, 2)}).",
+    ]
     if info_regional is not None:
         med = int(info_regional["melhor_defasagem_sem"].median())
-        regional = (f"<li>Por região (estação mais próxima), a defasagem mediana de maior correlação é de "
-                    f"<b>{med} semanas</b> ({len(info_regional)} regiões analisadas).</li>")
-    pagina = f"""<!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chuva × Dengue — Goiás {ANOS[0]}–{ANOS[-1]}</title>
-<style>
- :root {{ color-scheme: light; --s:#fcfcfb; --p:#f9f9f7; --i:#0b0b0b; --i2:#52514e; --m:#898781; --b:rgba(11,11,11,.10); }}
- body {{ margin:0; background:var(--p); color:var(--i); font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }}
- main {{ max-width:1180px; margin:0 auto; padding:32px 20px 64px; }}
- h1 {{ font-size:26px; margin:0 0 4px; }} h2 {{ font-size:18px; margin:0 0 4px; }} h3 {{ margin:0; font-size:15px; color:var(--i2); }}
- .sub {{ color:var(--i2); margin:0 0 24px; }}
- .tiles {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:16px; margin-bottom:24px; }}
- .tile, figure, .box {{ background:var(--s); border-radius:12px; box-shadow:0 0 0 1px var(--b); padding:18px 20px; margin:0 0 20px; }}
- .tile p {{ margin:0; color:var(--i2); }} .tile .big {{ font-size:30px; font-weight:650; color:var(--i); margin-top:6px; }}
- .tile .mid {{ font-size:22px; font-weight:600; color:var(--i); margin-top:12px; }} .tile .small {{ font-size:13px; margin-top:12px; }}
- .tile span {{ display:block; font-size:13px; }}
- figure p {{ color:var(--i2); margin:0 0 12px; }} img {{ width:100%; height:auto; display:block; }}
- iframe {{ width:100%; height:640px; border:0; border-radius:8px; }}
- ul {{ margin:6px 0 0; padding-left:20px; }} li {{ margin:4px 0; }} .nota {{ color:var(--m); font-size:13px; }}
- a {{ color:#256abf; }}
-</style></head><body><main>
-<h1>Chuva × casos de dengue — Goiás, {ANOS[0]} a {ANOS[-1]}</h1>
-<p class="sub">Estações automáticas do INMET e notificações do SINAN (casos {NOME_CRITERIO[criterio]}, por data de início dos sintomas e município de residência).</p>
-<div class="tiles">{''.join(tiles)}</div>
-<div class="box"><h2>O que os dados mostram</h2><ul>
- <li>Na escala semanal, a correlação entre chuva e casos é máxima com <b>{lag_s} semanas</b> de defasagem (Spearman ρ = {fmt_num(rho_s, 2)}).</li>
- <li>Na escala mensal, a melhor defasagem é de <b>{lag_m} {'mês' if lag_m == 1 else 'meses'}</b> (ρ = {fmt_num(rho_m, 2)}).</li>
- {regional}
- <li class="nota">Correlação não é causalidade: chuva e dengue têm o mesmo ciclo sazonal, e temperatura, sorotipo circulante e imunidade da população também influenciam o tamanho de cada epidemia.</li>
-</ul></div>
-{mapa}
-{figs}
-<div class="box"><h2>Tabelas</h2><p>Todos os números dos gráficos estão em CSV na pasta <code>tabelas/</code>.</p></div>
-</main></body></html>"""
-    destino.write_text(pagina, encoding="utf-8")
+        itens.append(f"Por região (estação mais próxima), a defasagem mediana de maior correlação é de "
+                     f"<b>{med} semanas</b> ({len(info_regional)} regiões analisadas).")
+    blocos = [rel.Caixa(
+        "O que os dados mostram", itens=itens,
+        nota="Correlação não é causalidade: chuva e dengue têm o mesmo ciclo sazonal, e temperatura, sorotipo "
+             "circulante e imunidade da população também influenciam o tamanho de cada epidemia.")]
+    if mapa_html is not None:
+        blocos.append(rel.Mapa(
+            mapa_html, "Mapa interativo (chuva à esquerda, dengue à direita — sincronizados)",
+            descricao="Use o controle de camadas para trocar o ano. Passe o mouse num município para ver casos, "
+                      "incidência e a chuva da estação mais próxima.",
+            descricao_pdf=f"O mapa interativo, com uma camada por ano e os números de cada município ao passar o "
+                          f"mouse, está em <b>{caminho_exibicao(mapa_html, pasta_projeto)}</b> (abra no navegador). "
+                          "A versão estática está no gráfico \"Mapas de calor: chuva × dengue por ano\"."))
+    blocos += [rel.Figura(pasta_graf / a, t, leg, grande=a.startswith("09_")) for a, t, leg in FIGURAS]
+    blocos.append(rel.Caixa("Tabelas", paragrafos=[
+        f"Todos os números dos gráficos estão em CSV na pasta <b>{caminho_exibicao(pasta_tab, pasta_projeto)}/</b>."]))
+    return rel.Relatorio(
+        titulo=f"Chuva × casos de dengue — Goiás, {ANOS[0]} a {ANOS[-1]}",
+        subtitulo=f"Estações automáticas do INMET e notificações do SINAN (casos {NOME_CRITERIO[criterio]}, "
+                  "por data de início dos sintomas e município de residência).",
+        destaques=destaques, blocos=blocos)
 
 
 # ----------------------------------------------------------------------------
@@ -956,6 +966,7 @@ def main() -> None:
     ap.add_argument("--sem-mapas", action="store_true", help="não baixa dados do IBGE (sem mapas/incidência)")
     ap.add_argument("--mostrar", action="store_true", help="abre as janelas dos gráficos ao final")
     ap.add_argument("--abrir", action="store_true", help="abre o relatório HTML no navegador ao final")
+    ap.add_argument("--pasta-pdf", default=None, help="pasta do relatório em PDF (padrão: <dados>/relatorios_pdf)")
     args = ap.parse_args()
 
     if not args.mostrar:
@@ -963,6 +974,7 @@ def main() -> None:
     configurar_estilo()
     pasta = Path(args.dados).resolve()
     saida = Path(args.saida).resolve() if args.saida else pasta / "resultados"
+    pasta_pdf = Path(args.pasta_pdf).resolve() if args.pasta_pdf else pasta / "relatorios_pdf"
     pasta_graf, pasta_tab = saida / "graficos", saida / "tabelas"
     for p in (pasta_graf, pasta_tab):
         p.mkdir(parents=True, exist_ok=True)
@@ -1062,7 +1074,10 @@ def main() -> None:
         print("[6/6] Mapa interativo omitido (sem dados do IBGE)")
 
     relatorio = saida / "relatorio.html"
-    gerar_relatorio(relatorio, resumo, lag_s, rho_s, lag_m, rho_m, args.criterio, tem_mapa, info_reg)
+    conteudo = montar_relatorio(resumo, lag_s, rho_s, lag_m, rho_m, args.criterio,
+                                saida / "mapa_interativo.html" if tem_mapa else None, info_reg,
+                                pasta_graf, pasta_tab, pasta)
+    pdf = salvar_relatorios(conteudo, relatorio, pasta_pdf / "relatorio_descritivo.pdf")
 
     print("\nResumo")
     for ano, r in resumo.iterrows():
@@ -1071,6 +1086,8 @@ def main() -> None:
     print(f"   Defasagem de maior correlação: {lag_s} semanas (ρ = {fmt_num(rho_s, 2)}) | "
           f"{lag_m} mês(es) (ρ = {fmt_num(rho_m, 2)})")
     print(f"\nRelatório: {relatorio}")
+    if pdf is not None:
+        print(f"PDF:       {pdf}")
     if args.abrir:
         webbrowser.open(relatorio.as_uri())
     if args.mostrar:

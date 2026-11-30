@@ -9,6 +9,7 @@ __pycache__/
 # Gerados pelos scripts (recriados a cada execução)
 resultados/
 dados_ibge/
+relatorios_pdf/
 
 # Configuração local do Claude Code
 .claude/
